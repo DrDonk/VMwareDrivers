@@ -1,0 +1,7 @@
+.edk2/
+Build/
+dist/
+Conf/
+Tests/build/
+*.log
+.DS_Store

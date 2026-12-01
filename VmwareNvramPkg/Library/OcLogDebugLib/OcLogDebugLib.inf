@@ -1,0 +1,38 @@
+## @file
+#  DebugLib instance that forwards DEBUG()/ASSERT() output to OpenCore's
+#  OC_LOG_PROTOCOL, falling back to ConOut when OpenCore is not present.
+#
+#  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+#  SPDX-License-Identifier: BSD-3-Clause
+##
+
+[Defines]
+  INF_VERSION    = 0x0001001B
+  BASE_NAME      = OcLogDebugLib
+  FILE_GUID      = E6978A56-3D50-4705-A645-87BF05DAFC6A
+  MODULE_TYPE    = UEFI_DRIVER
+  VERSION_STRING = 1.0
+  LIBRARY_CLASS  = DebugLib|DXE_DRIVER DXE_RUNTIME_DRIVER UEFI_DRIVER UEFI_APPLICATION
+  CONSTRUCTOR    = OcLogDebugLibConstructor
+
+[Packages]
+  MdePkg/MdePkg.dec
+  VmwareNvramPkg/VmwareNvramPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugPrintErrorLevelLib
+  PcdLib
+  PrintLib
+
+[Protocols]
+  gOcLogProtocolGuid                                   ## SOMETIMES_CONSUMES
+
+[Pcd]
+  gEfiMdePkgTokenSpaceGuid.PcdDebugClearMemoryValue    ## SOMETIMES_CONSUMES
+  gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask        ## CONSUMES
+  gEfiMdePkgTokenSpaceGuid.PcdFixedDebugPrintErrorLevel ## CONSUMES
+
+[Sources]
+  OcLogDebugLib.c

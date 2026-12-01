@@ -1,0 +1,192 @@
+# VmwareNvram VMX test set.
+#
+# Append these lines to the VM's .vmx file (VM powered off). Expected results
+# are checked in the guest by vmnv-validate.sh, and on the host build by
+# Tests/TestEnumeration, which reads this file directly - keep them in sync.
+#
+# Entries 0-22 are valid, 23-38 must each be rejected with a VMNV warning,
+# and 39 is a sentinel proving processing continued past every bad entry.
+# Entries 40-47 use the one-line form, with index 43 deliberately missing
+# (gaps are allowed); 46 is invalid and 47 is a second sentinel.
+# Expected summary on the first boot:
+#   VMNV: 47 entries - 28 written, 0 unchanged, 0-2 deleted, 17 failed
+
+# ---------- valid: one per type ----------
+guestinfo.oc4vm.nvram.0       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-string"
+guestinfo.oc4vm.nvram.0.type  = "string"
+guestinfo.oc4vm.nvram.0.value = "hello"
+
+guestinfo.oc4vm.nvram.1       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-ascii"
+guestinfo.oc4vm.nvram.1.type  = "ascii"
+guestinfo.oc4vm.nvram.1.value = "hello"
+
+guestinfo.oc4vm.nvram.2       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-percent"
+guestinfo.oc4vm.nvram.2.type  = "percent"
+guestinfo.oc4vm.nvram.2.value = "%01%02abc%25"
+
+guestinfo.oc4vm.nvram.3       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-utf16"
+guestinfo.oc4vm.nvram.3.type  = "utf16"
+guestinfo.oc4vm.nvram.3.value = "EN"
+
+guestinfo.oc4vm.nvram.4       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-hex"
+guestinfo.oc4vm.nvram.4.type  = "hex"
+guestinfo.oc4vm.nvram.4.value = "DEADBEEF"
+
+guestinfo.oc4vm.nvram.5       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-data"
+guestinfo.oc4vm.nvram.5.type  = "data"
+guestinfo.oc4vm.nvram.5.value = "0x 01 02 <03 04>"
+
+guestinfo.oc4vm.nvram.6       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-base64"
+guestinfo.oc4vm.nvram.6.type  = "base64"
+guestinfo.oc4vm.nvram.6.value = "SGVsbG8="
+
+guestinfo.oc4vm.nvram.7       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-integer"
+guestinfo.oc4vm.nvram.7.type  = "integer"
+guestinfo.oc4vm.nvram.7.value = "103"
+
+guestinfo.oc4vm.nvram.8       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-integer-neg"
+guestinfo.oc4vm.nvram.8.type  = "integer"
+guestinfo.oc4vm.nvram.8.value = "-1"
+
+guestinfo.oc4vm.nvram.9       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-uint8"
+guestinfo.oc4vm.nvram.9.type  = "uint8"
+guestinfo.oc4vm.nvram.9.value = "65"
+
+guestinfo.oc4vm.nvram.10       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-uint16"
+guestinfo.oc4vm.nvram.10.type  = "uint16"
+guestinfo.oc4vm.nvram.10.value = "0x4142"
+
+guestinfo.oc4vm.nvram.11       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-uint32"
+guestinfo.oc4vm.nvram.11.type  = "uint32"
+guestinfo.oc4vm.nvram.11.value = "0x44434241"
+
+guestinfo.oc4vm.nvram.12       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-uint64"
+guestinfo.oc4vm.nvram.12.type  = "uint64"
+guestinfo.oc4vm.nvram.12.value = "0x4847464544434241"
+
+guestinfo.oc4vm.nvram.13       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-bool-true"
+guestinfo.oc4vm.nvram.13.type  = "bool"
+guestinfo.oc4vm.nvram.13.value = "true"
+
+guestinfo.oc4vm.nvram.14       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-bool-off"
+guestinfo.oc4vm.nvram.14.type  = "boolean"
+guestinfo.oc4vm.nvram.14.value = "off"
+
+# ---------- valid: parsing edge cases ----------
+# no .type -> defaults to "string"
+guestinfo.oc4vm.nvram.15       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-default"
+guestinfo.oc4vm.nvram.15.value = "default"
+
+# type names are case-insensitive
+guestinfo.oc4vm.nvram.16       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-hex-upper"
+guestinfo.oc4vm.nvram.16.type  = "HEX"
+guestinfo.oc4vm.nvram.16.value = "CAFE"
+
+# empty string is still 1 byte (the NUL)
+guestinfo.oc4vm.nvram.17       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-string-empty"
+guestinfo.oc4vm.nvram.17.type  = "string"
+guestinfo.oc4vm.nvram.17.value = ""
+
+# non-Apple GUID
+guestinfo.oc4vm.nvram.18       = "A1B2C3D4-0000-4000-8000-0000000000AA:vmnv-guid"
+guestinfo.oc4vm.nvram.18.type  = "ascii"
+guestinfo.oc4vm.nvram.18.value = "custom-guid"
+
+# ':' inside the name (only the first 36 chars are the GUID)
+guestinfo.oc4vm.nvram.19       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv:colon"
+guestinfo.oc4vm.nvram.19.type  = "ascii"
+guestinfo.oc4vm.nvram.19.value = "colon"
+
+# ---------- attributes ----------
+guestinfo.oc4vm.nvram.20       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-volatile"
+guestinfo.oc4vm.nvram.20.type  = "ascii"
+guestinfo.oc4vm.nvram.20.value = "volatile"
+guestinfo.oc4vm.nvram.20.attr  = "volatile"
+
+guestinfo.oc4vm.nvram.21       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-attr-num"
+guestinfo.oc4vm.nvram.21.type  = "ascii"
+guestinfo.oc4vm.nvram.21.value = "attr7"
+guestinfo.oc4vm.nvram.21.attr  = "0x7"
+
+# ---------- delete (run "vmnv-validate.sh prepare" first to create it) ----------
+guestinfo.oc4vm.nvram.22       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-delete-me"
+guestinfo.oc4vm.nvram.22.type  = "delete"
+
+# ---------- invalid: each should log a VMNV warning and be skipped ----------
+guestinfo.oc4vm.nvram.23       = "ZZZZZZZZ-AB2A-4BBB-A880-FE41995C9F82:vmnv-bad-guid"
+guestinfo.oc4vm.nvram.23.value = "x"
+
+guestinfo.oc4vm.nvram.24       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:"
+guestinfo.oc4vm.nvram.24.value = "no name"
+
+guestinfo.oc4vm.nvram.25       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-bad-type"
+guestinfo.oc4vm.nvram.25.type  = "float"
+guestinfo.oc4vm.nvram.25.value = "1.5"
+
+guestinfo.oc4vm.nvram.26       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-hex-odd"
+guestinfo.oc4vm.nvram.26.type  = "hex"
+guestinfo.oc4vm.nvram.26.value = "ABC"
+
+guestinfo.oc4vm.nvram.27       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-hex-char"
+guestinfo.oc4vm.nvram.27.type  = "hex"
+guestinfo.oc4vm.nvram.27.value = "GG"
+
+guestinfo.oc4vm.nvram.28       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-b64-bad"
+guestinfo.oc4vm.nvram.28.type  = "base64"
+guestinfo.oc4vm.nvram.28.value = "!!!!"
+
+guestinfo.oc4vm.nvram.29       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-pct-bad"
+guestinfo.oc4vm.nvram.29.type  = "percent"
+guestinfo.oc4vm.nvram.29.value = "abc%G1"
+
+guestinfo.oc4vm.nvram.30       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-u8-over"
+guestinfo.oc4vm.nvram.30.type  = "uint8"
+guestinfo.oc4vm.nvram.30.value = "256"
+
+guestinfo.oc4vm.nvram.31       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-u32-neg"
+guestinfo.oc4vm.nvram.31.type  = "uint32"
+guestinfo.oc4vm.nvram.31.value = "-1"
+
+guestinfo.oc4vm.nvram.32       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-int-over"
+guestinfo.oc4vm.nvram.32.type  = "integer"
+guestinfo.oc4vm.nvram.32.value = "4294967296"
+
+guestinfo.oc4vm.nvram.33       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-bool-bad"
+guestinfo.oc4vm.nvram.33.type  = "bool"
+guestinfo.oc4vm.nvram.33.value = "maybe"
+
+guestinfo.oc4vm.nvram.34       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-utf16-nonascii"
+guestinfo.oc4vm.nvram.34.type  = "utf16"
+guestinfo.oc4vm.nvram.34.value = "café"
+
+guestinfo.oc4vm.nvram.35       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-ascii-empty"
+guestinfo.oc4vm.nvram.35.type  = "ascii"
+guestinfo.oc4vm.nvram.35.value = ""
+
+guestinfo.oc4vm.nvram.36       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-no-value"
+guestinfo.oc4vm.nvram.36.type  = "ascii"
+
+guestinfo.oc4vm.nvram.37       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-attr-auth"
+guestinfo.oc4vm.nvram.37.value = "x"
+guestinfo.oc4vm.nvram.37.attr  = "0x27"
+
+guestinfo.oc4vm.nvram.38       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-attr-nobs"
+guestinfo.oc4vm.nvram.38.value = "x"
+guestinfo.oc4vm.nvram.38.attr  = "4"
+
+# ---------- sentinel: proves processing continued past the failures ----------
+guestinfo.oc4vm.nvram.39       = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-end"
+guestinfo.oc4vm.nvram.39.type  = "ascii"
+guestinfo.oc4vm.nvram.39.value = "end"
+
+# ---------- one-line form: "<GUID>:<Name>=<type>[,<attr>]:<data>" ----------
+guestinfo.oc4vm.nvram.40 = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-c-string=string:hello"
+guestinfo.oc4vm.nvram.41 = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-c-hex=hex,volatile:CAFE"
+# ':' and '=' inside the data are fine: only the first '=' and the next ':' split
+guestinfo.oc4vm.nvram.42 = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-c-ascii=ascii:a=b:c"
+# index 43 deliberately missing: a gap must not end the list
+guestinfo.oc4vm.nvram.44 = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-c-uint32=uint32:0x44434241"
+guestinfo.oc4vm.nvram.45 = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-c-delete-me=delete:"
+# invalid: no ':' before the data
+guestinfo.oc4vm.nvram.46 = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-c-bad=ascii"
+guestinfo.oc4vm.nvram.47 = "7C436110-AB2A-4BBB-A880-FE41995C9F82:vmnv-c-end=ascii:end"

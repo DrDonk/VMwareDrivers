@@ -1,0 +1,38 @@
+## @file
+#  Populate NVRAM from VMware guestinfo keys (VMX file) via the backdoor RPCI channel.
+#
+#  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+#  SPDX-License-Identifier: BSD-3-Clause
+##
+
+[Defines]
+  INF_VERSION    = 0x0001001B
+  BASE_NAME      = VmwareNvram
+  ENTRY_POINT    = UefiMain
+  FILE_GUID      = B494CCD4-F7C2-4FC6-831A-4E51B4722097
+  MODULE_TYPE    = UEFI_DRIVER
+  VERSION_STRING = 1.0
+
+#
+#  VALID_ARCHITECTURES           = IA32 X64
+#
+
+[Packages]
+  MdePkg/MdePkg.dec
+  VmwareNvramPkg/VmwareNvramPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  MemoryAllocationLib
+  PrintLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiRuntimeServicesTableLib
+  VmwareRpcLib
+
+[Sources]
+  VmwareNvram.c
+  VmwareNvramInternal.h
+  VmwareNvramValue.c

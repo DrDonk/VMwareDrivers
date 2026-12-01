@@ -1,0 +1,37 @@
+## @file
+#  VMware backdoor and RPCI (guestinfo) access.
+#
+#  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+#  SPDX-License-Identifier: BSD-3-Clause
+##
+
+[Defines]
+  INF_VERSION    = 0x0001001B
+  BASE_NAME      = VmwareRpcLib
+  FILE_GUID      = 3C1F2A1E-6B9D-4E57-9A61-2B7C0E5F8D44
+  MODULE_TYPE    = BASE
+  VERSION_STRING = 1.0
+  LIBRARY_CLASS  = VmwareRpcLib
+
+#
+#  VALID_ARCHITECTURES           = IA32 X64
+#
+
+[Packages]
+  MdePkg/MdePkg.dec
+  VmwareNvramPkg/VmwareNvramPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  MemoryAllocationLib
+
+[Sources]
+  VmwareRpc.c
+
+[Sources.IA32]
+  Ia32/VmwareBackdoor.nasm
+
+[Sources.X64]
+  X64/VmwareBackdoor.nasm

@@ -1,0 +1,38 @@
+## @file
+#  Set the OpenCore boot picker timeout from guestinfo.oc4vm.timeout in the VMX.
+#
+#  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+#  SPDX-License-Identifier: BSD-3-Clause
+##
+
+[Defines]
+  INF_VERSION    = 0x0001001B
+  BASE_NAME      = VmwareTimeout
+  ENTRY_POINT    = UefiMain
+  FILE_GUID      = 57C1716B-E73C-4EC4-AAE6-617BFF08853E
+  MODULE_TYPE    = UEFI_DRIVER
+  VERSION_STRING = 1.0
+
+#
+#  VALID_ARCHITECTURES           = IA32 X64
+#
+
+[Packages]
+  MdePkg/MdePkg.dec
+  VmwareNvramPkg/VmwareNvramPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  MemoryAllocationLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  VmwareRpcLib
+
+[Protocols]
+  gEfiLoadedImageProtocolGuid                     ## CONSUMES
+  gOcInterfaceProtocolGuid                        ## SOMETIMES_CONSUMES SOMETIMES_PRODUCES
+
+[Sources]
+  VmwareTimeout.c
