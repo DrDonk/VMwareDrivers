@@ -20,8 +20,10 @@ STATIC UINTN  mTests    = 0;
 
 #define CHECK(Cond, ...)  do { ++mTests; if (!(Cond)) { ++mFailures; printf ("FAIL %s:%d: ", __FILE__, __LINE__); printf (__VA_ARGS__); printf ("\n"); } } while (0)
 
-EFI_GUID  gEfiAbsolutePointerProtocolGuid = EFI_ABSOLUTE_POINTER_PROTOCOL_GUID;
-EFI_GUID  gEfiDevicePathProtocolGuid      = EFI_DEVICE_PATH_PROTOCOL_GUID;
+EFI_GUID  gEfiAbsolutePointerProtocolGuid  = EFI_ABSOLUTE_POINTER_PROTOCOL_GUID;
+EFI_GUID  gEfiDevicePathProtocolGuid       = EFI_DEVICE_PATH_PROTOCOL_GUID;
+EFI_GUID  gEfiSimplePointerProtocolGuid    = EFI_SIMPLE_POINTER_PROTOCOL_GUID;
+EFI_GUID  gEfiDevicePathToTextProtocolGuid = EFI_DEVICE_PATH_TO_TEXT_PROTOCOL_GUID;
 
 //
 // ---------------------------------------------------------------------------
@@ -54,6 +56,25 @@ STATIC struct {
 } mDev;
 
 STATIC EFI_TPL  mTpl = TPL_APPLICATION;
+
+extern BOOLEAN  gHostDebugEnabled;
+extern VOID     (*gHostDebugHook)(UINTN ErrorLevel, CONST CHAR8 *Format);
+
+STATIC UINTN    mLogLines;
+STATIC UINTN    mLogLinesAtRaisedTpl;
+
+STATIC
+VOID
+RecordLog (
+  UINTN        ErrorLevel,
+  CONST CHAR8  *Format
+  )
+{
+  ++mLogLines;
+  if (mTpl > TPL_APPLICATION && mTpl != TPL_CALLBACK) {
+    ++mLogLinesAtRaisedTpl;
+  }
+}
 
 BOOLEAN
 VmwBackdoorIsPresent (
@@ -207,7 +228,7 @@ HostEvent (
 // Fake boot services
 // ---------------------------------------------------------------------------
 //
-#define FAKE_EVENTS  4
+#define FAKE_EVENTS  5
 
 STATIC struct {
   UINT32              Type;
@@ -356,6 +377,273 @@ FakeConnectController (
   return EFI_SUCCESS;
 }
 
+//
+// Fake firmware mice: a PS/2 mouse (ACPI PNP0F13), a USB mouse, and a
+// pointer with no device path (like ConSplitter's), which forwards to the
+// PS/2 mouse through its protocol, as ConSplitter does.
+//
+typedef struct {
+  EFI_SIMPLE_POINTER_PROTOCOL    Protocol;
+  EFI_SIMPLE_POINTER_MODE        Mode;
+  EFI_SIMPLE_POINTER_STATE       Pending;
+  BOOLEAN                        HasPending;
+  UINTN                          Reads;
+} FAKE_MOUSE;
+
+STATIC FAKE_MOUSE  mPs2;
+STATIC FAKE_MOUSE  mUsb;
+STATIC FAKE_MOUSE  mSplitter;
+STATIC BOOLEAN     mHaveMice;
+STATIC EFI_EVENT   mPointerNotifyEvent;
+STATIC VOID        *mPointerNotifyReg;
+STATIC UINTN       mNewHandles;        // handles queued for LocateHandle(ByRegisterNotify)
+STATIC EFI_HANDLE  mNewHandle[3];
+STATIC EFI_STATUS  mRegisterNotifyResult;
+
+#pragma pack(1)
+typedef struct {
+  ACPI_HID_DEVICE_PATH        Root;
+  PCI_DEVICE_PATH             Lpc;
+  ACPI_HID_DEVICE_PATH        Mouse;
+  EFI_DEVICE_PATH_PROTOCOL    End;
+} FAKE_PS2_PATH;
+typedef struct {
+  ACPI_HID_DEVICE_PATH        Root;
+  PCI_DEVICE_PATH             Xhci;
+  USB_DEVICE_PATH             Usb;
+  EFI_DEVICE_PATH_PROTOCOL    End;
+} FAKE_USB_PATH;
+#pragma pack()
+
+#define DP_LEN(T)  { (UINT8)sizeof (T), (UINT8)(sizeof (T) >> 8) }
+
+STATIC FAKE_PS2_PATH  mPs2Path = {
+  { { ACPI_DEVICE_PATH, ACPI_DP, DP_LEN (ACPI_HID_DEVICE_PATH) }, EISA_PNP_ID (0x0A03), 0 },
+  { { HARDWARE_DEVICE_PATH, HW_PCI_DP, DP_LEN (PCI_DEVICE_PATH) }, 0, 7 },
+  // as VMware's firmware reports it: PciRoot(0x0)/Pci(0x7,0x0)/Acpi(PNP0303,0x1)
+  { { ACPI_DEVICE_PATH, ACPI_DP, DP_LEN (ACPI_HID_DEVICE_PATH) }, EISA_PNP_ID (0x0303), 1 },
+  { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, DP_LEN (EFI_DEVICE_PATH_PROTOCOL) }
+};
+STATIC FAKE_USB_PATH  mUsbPath = {
+  { { ACPI_DEVICE_PATH, ACPI_DP, DP_LEN (ACPI_HID_DEVICE_PATH) }, EISA_PNP_ID (0x0A03), 0 },
+  { { HARDWARE_DEVICE_PATH, HW_PCI_DP, DP_LEN (PCI_DEVICE_PATH) }, 0, 0x14 },
+  { { MESSAGING_DEVICE_PATH, MSG_USB_DP, DP_LEN (USB_DEVICE_PATH) }, 1, 0 },
+  { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, DP_LEN (EFI_DEVICE_PATH_PROTOCOL) }
+};
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeMouseGetState (
+  IN     EFI_SIMPLE_POINTER_PROTOCOL  *This,
+  IN OUT EFI_SIMPLE_POINTER_STATE     *State
+  )
+{
+  FAKE_MOUSE  *Mouse = (FAKE_MOUSE *)This;
+
+  ++Mouse->Reads;
+  if (!Mouse->HasPending) {
+    return EFI_NOT_READY;
+  }
+
+  *State             = Mouse->Pending;
+  Mouse->HasPending  = FALSE;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeSplitterGetState (
+  IN     EFI_SIMPLE_POINTER_PROTOCOL  *This,
+  IN OUT EFI_SIMPLE_POINTER_STATE     *State
+  )
+{
+  ++mSplitter.Reads;
+  // ConSplitter calls its children through their protocol
+  return mPs2.Protocol.GetState (&mPs2.Protocol, State);
+}
+
+STATIC
+VOID
+Ps2Packet (
+  BOOLEAN  Left,
+  INT32    Dx
+  )
+{
+  mPs2.Pending.LeftButton     = Left;
+  mPs2.Pending.RightButton    = FALSE;
+  mPs2.Pending.RelativeMovementX = Dx;
+  mPs2.Pending.RelativeMovementY = 0;
+  mPs2.Pending.RelativeMovementZ = 0;
+  mPs2.HasPending             = TRUE;
+}
+
+STATIC
+VOID
+ResetMice (
+  BOOLEAN  Present
+  )
+{
+  ZeroMem (&mPs2, sizeof (mPs2));
+  ZeroMem (&mUsb, sizeof (mUsb));
+  ZeroMem (&mSplitter, sizeof (mSplitter));
+  mPs2.Protocol.GetState      = FakeMouseGetState;
+  mUsb.Protocol.GetState      = FakeMouseGetState;
+  mSplitter.Protocol.GetState = FakeSplitterGetState;
+  mPs2.Protocol.Mode          = &mPs2.Mode;
+  mUsb.Protocol.Mode          = &mUsb.Mode;
+  mSplitter.Protocol.Mode     = &mSplitter.Mode;
+  mHaveMice                   = Present;
+  mPointerNotifyEvent         = NULL;
+  mPointerNotifyReg           = NULL;
+  mNewHandles                 = 0;
+  mRegisterNotifyResult       = EFI_SUCCESS;
+}
+
+#define H_SPLITTER  ((EFI_HANDLE)0x501)
+#define H_PS2       ((EFI_HANDLE)0x502)
+#define H_USB       ((EFI_HANDLE)0x503)
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeLocateHandleBuffer (
+  IN     EFI_LOCATE_SEARCH_TYPE  SearchType,
+  IN     EFI_GUID                *Protocol,
+  IN     VOID                    *SearchKey,
+  OUT    UINTN                   *NoHandles,
+  OUT    EFI_HANDLE              **Buffer
+  )
+{
+  if (!mHaveMice || !CompareGuid (Protocol, &gEfiSimplePointerProtocolGuid)) {
+    return EFI_NOT_FOUND;
+  }
+
+  *Buffer       = AllocatePool (3 * sizeof (EFI_HANDLE));
+  (*Buffer)[0]  = H_SPLITTER;
+  (*Buffer)[1]  = H_PS2;
+  (*Buffer)[2]  = H_USB;
+  *NoHandles    = 3;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeHandleProtocol (
+  IN  EFI_HANDLE  Handle,
+  IN  EFI_GUID    *Protocol,
+  OUT VOID        **Interface
+  )
+{
+  if (CompareGuid (Protocol, &gEfiSimplePointerProtocolGuid)) {
+    *Interface = Handle == H_PS2 ? (VOID *)&mPs2 : Handle == H_USB ? (VOID *)&mUsb : (VOID *)&mSplitter;
+    return EFI_SUCCESS;
+  }
+
+  if (CompareGuid (Protocol, &gEfiDevicePathProtocolGuid)) {
+    if (Handle == H_PS2) {
+      *Interface = &mPs2Path;
+      return EFI_SUCCESS;
+    }
+
+    if (Handle == H_USB) {
+      *Interface = &mUsbPath;
+      return EFI_SUCCESS;
+    }
+  }
+
+  return EFI_UNSUPPORTED;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeRegisterProtocolNotify (
+  IN  EFI_GUID   *Protocol,
+  IN  EFI_EVENT  Event,
+  OUT VOID       **Registration
+  )
+{
+  if (EFI_ERROR (mRegisterNotifyResult)) {
+    return mRegisterNotifyResult;
+  }
+
+  if (!CompareGuid (Protocol, &gEfiSimplePointerProtocolGuid)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  mPointerNotifyEvent = Event;
+  mPointerNotifyReg   = (VOID *)0x77;
+  *Registration       = mPointerNotifyReg;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeLocateHandle (
+  IN     EFI_LOCATE_SEARCH_TYPE  SearchType,
+  IN     EFI_GUID                *Protocol,
+  IN     VOID                    *SearchKey,
+  IN OUT UINTN                   *BufferSize,
+  OUT    EFI_HANDLE              *Buffer
+  )
+{
+  if ((SearchType != ByRegisterNotify) || (SearchKey != mPointerNotifyReg) || (mNewHandles == 0)) {
+    return EFI_NOT_FOUND;
+  }
+
+  if (*BufferSize < sizeof (EFI_HANDLE)) {
+    *BufferSize = sizeof (EFI_HANDLE);
+    return EFI_BUFFER_TOO_SMALL;
+  }
+
+  *Buffer = mNewHandle[0];
+  memmove (&mNewHandle[0], &mNewHandle[1], (--mNewHandles) * sizeof (EFI_HANDLE));
+  *BufferSize = sizeof (EFI_HANDLE);
+  return EFI_SUCCESS;
+}
+
+//
+// The firmware's drivers start after VmwareMouse loads: the mice appear and
+// the protocol notification runs (as during OpenCore's "Connecting drivers").
+//
+STATIC
+VOID
+MiceAppear (
+  VOID
+  )
+{
+  INTN  Index;
+
+  mHaveMice     = TRUE;
+  mNewHandle[0] = H_SPLITTER;
+  mNewHandle[1] = H_PS2;
+  mNewHandle[2] = H_USB;
+  mNewHandles   = 3;
+  for (Index = 0; Index < (INTN)mEventCount; ++Index) {
+    if ((EFI_EVENT)(UINTN)(Index + 1) == mPointerNotifyEvent) {
+      mTpl = TPL_CALLBACK;
+      mEvents[Index].Notify (mPointerNotifyEvent, NULL);
+      mTpl = TPL_APPLICATION;
+    }
+  }
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+FakeLocateProtocol (
+  IN  EFI_GUID  *Protocol,
+  IN  VOID      *Registration OPTIONAL,
+  OUT VOID      **Interface
+  )
+{
+  return EFI_NOT_FOUND;   // no DevicePathToText: the driver must cope
+}
+
 STATIC EFI_BOOT_SERVICES  mFakeBs;
 EFI_BOOT_SERVICES         *gBS = &mFakeBs;
 
@@ -398,6 +686,12 @@ ResetAll (
   mFakeBs.SignalEvent                      = FakeSignalEvent;
   mFakeBs.InstallMultipleProtocolInterfaces = FakeInstallMultipleProtocolInterfaces;
   mFakeBs.ConnectController                = FakeConnectController;
+  mFakeBs.LocateHandleBuffer               = FakeLocateHandleBuffer;
+  mFakeBs.HandleProtocol                   = FakeHandleProtocol;
+  mFakeBs.LocateProtocol                   = FakeLocateProtocol;
+  mFakeBs.RegisterProtocolNotify           = FakeRegisterProtocolNotify;
+  mFakeBs.LocateHandle                     = FakeLocateHandle;
+  ResetMice (FALSE);
 }
 
 STATIC
@@ -437,8 +731,16 @@ Poll (
   EFI_ABSOLUTE_POINTER_STATE     *S
   )
 {
+  EFI_STATUS  Status;
+  UINTN       Before = mLogLines;
+
   memset (S, 0xA5, sizeof (*S));
-  return P->GetState (P, S);
+  // OpenCanopy polls from a timer
+  mTpl   = TPL_CALLBACK;
+  Status = P->GetState (P, S);
+  mTpl   = TPL_APPLICATION;
+  CHECK (mLogLines == Before, "GetState logged %zu line(s) from timer context", (size_t)(mLogLines - Before));
+  return Status;
 }
 
 //
@@ -732,9 +1034,9 @@ TestTplAndWait (
   P = Load ();
   mDev.TplDuringCall = 0;
   mTpl               = TPL_CALLBACK;     // OpenCanopy polls from a timer
-  Poll (P, &S);
+  P->GetState (P, &S);
   MOVE (1, 2);
-  Poll (P, &S);
+  P->GetState (P, &S);
   CHECK (mDev.TplDuringCall == TPL_NOTIFY, "backdoor not at TPL_NOTIFY in GetState (%u)", (unsigned)mDev.TplDuringCall);
   CHECK (mTpl == TPL_CALLBACK && mTplBalanced, "TPL restored");
   mTpl = TPL_APPLICATION;
@@ -806,6 +1108,159 @@ TestBootServiceFailures (
   CHECK (!mDev.Enabled, "device off after install failure");
 }
 
+
+STATIC
+EFI_STATUS
+ReadMouse (
+  FAKE_MOUSE                *Mouse,
+  EFI_SIMPLE_POINTER_STATE  *State
+  )
+{
+  memset (State, 0xA5, sizeof (*State));
+  return Mouse->Protocol.GetState (&Mouse->Protocol, State);
+}
+
+STATIC
+VOID
+TestPs2Duplicates (
+  VOID
+  )
+{
+  EFI_ABSOLUTE_POINTER_PROTOCOL  *P;
+  EFI_ABSOLUTE_POINTER_STATE     S;
+  EFI_SIMPLE_POINTER_STATE       M;
+  UINTN                          Lines;
+
+  // device paths
+  CHECK (VmmsIsPs2Mouse ((EFI_DEVICE_PATH_PROTOCOL *)&mPs2Path), "VMware's Acpi(PNP0303,0x1) pointer is the PS/2 mouse");
+  CHECK (!VmmsIsPs2Mouse ((EFI_DEVICE_PATH_PROTOCOL *)&mUsbPath), "USB mouse is not");
+  {
+    FAKE_PS2_PATH  Other = mPs2Path;
+    Other.Mouse.HID = EISA_PNP_ID (0x0F13);
+    CHECK (VmmsIsPs2Mouse ((EFI_DEVICE_PATH_PROTOCOL *)&Other), "PNP0F13 is");
+    Other.Mouse.HID = EISA_PNP_ID (0x0F03);
+    CHECK (VmmsIsPs2Mouse ((EFI_DEVICE_PATH_PROTOCOL *)&Other), "PNP0F03 is");
+    Other.Mouse.HID = EISA_PNP_ID (0x0501);
+    CHECK (!VmmsIsPs2Mouse ((EFI_DEVICE_PATH_PROTOCOL *)&Other), "a serial port (PNP0501) is not");
+    Other.Mouse.HID = 0x0F1312D1;   // not an EISA PNP id
+    CHECK (!VmmsIsPs2Mouse ((EFI_DEVICE_PATH_PROTOCOL *)&Other), "non-PNP id");
+    Other.Lpc.Header.Length[0] = 0;
+    CHECK (!VmmsIsPs2Mouse ((EFI_DEVICE_PATH_PROTOCOL *)&Other), "malformed path rejected");
+  }
+
+  // ---- the mice appear after VmwareMouse loads (the usual order) ----
+  ResetAll (DeviceVmmouse);
+  gHostDebugEnabled = TRUE;
+  gHostDebugHook    = RecordLog;
+  mLogLines = mLogLinesAtRaisedTpl = 0;
+  P = Load ();
+  CHECK (mPointerNotifyEvent != NULL && mEvents[(UINTN)mPointerNotifyEvent - 1].Type == EVT_NOTIFY_SIGNAL && mEvents[(UINTN)mPointerNotifyEvent - 1].Tpl == TPL_CALLBACK, "pointer notification registered at TPL_CALLBACK");
+  CHECK (mPs2.Protocol.GetState == FakeMouseGetState, "nothing to hook at load");
+  Lines = mLogLines;
+  MiceAppear ();
+  CHECK (mPs2.Protocol.GetState == VmmsMutedGetState, "PS/2 mouse hooked when it appears");
+  CHECK (mUsb.Protocol.GetState == FakeMouseGetState && mSplitter.Protocol.GetState == FakeSplitterGetState, "USB mouse and the splitter left alone");
+  CHECK (mLogLines == Lines + 3, "one log line per pointer (%zu)", (size_t)(mLogLines - Lines));
+  CHECK (mDevice.MutedCount == 1, "hooked once");
+  // a repeat notification for the same handle doesn't hook it twice
+  mNewHandle[0] = H_PS2;
+  mNewHandles   = 1;
+  mEvents[(UINTN)mPointerNotifyEvent - 1].Notify (mPointerNotifyEvent, NULL);
+  CHECK (mDevice.MutedCount == 1 && mPs2.Protocol.GetState == VmmsMutedGetState, "not hooked twice");
+
+  // before first use and before any vmmouse data the PS/2 mouse works normally
+  Ps2Packet (FALSE, 5);
+  CHECK (ReadMouse (&mPs2, &M) == EFI_SUCCESS && M.RelativeMovementX == 5, "PS/2 passes through before first use");
+  Poll (P, &S);            // first use: absolute mode, queue empty
+  Ps2Packet (TRUE, 0);
+  CHECK (ReadMouse (&mSplitter, &M) == EFI_SUCCESS && M.LeftButton, "PS/2 press through the splitter while vmmouse has nothing");
+
+  // the race in VMware: the PS/2 doorbell is read before vmmouse's packet.
+  // vmmouse has data queued, so it is already a duplicate; the press the
+  // consumer saw is released once, then silence.
+  MOVE (100, 200);
+  Ps2Packet (TRUE, 1);
+  CHECK (ReadMouse (&mSplitter, &M) == EFI_SUCCESS && !M.LeftButton && !M.RightButton && M.RelativeMovementX == 0, "pending press released once");
+  CHECK (mDev.Count == 4, "vmmouse data left for GetState");
+  Ps2Packet (FALSE, 1);
+  CHECK (ReadMouse (&mPs2, &M) == EFI_NOT_READY && !mPs2.HasPending, "then silent, but drained");
+  CHECK (Poll (P, &S) == EFI_SUCCESS && S.CurrentX == 100, "vmmouse packet still delivered");
+
+  // the drift from the second log: doorbell motion never reaches the consumer
+  {
+    UINTN  I, Leaked = 0;
+    for (I = 0; I < 50; ++I) {
+      MOVE (100 + (UINT32)I, 200 + (UINT32)I);
+      Ps2Packet (FALSE, 1);
+      if (ReadMouse (&mSplitter, &M) == EFI_SUCCESS && (M.RelativeMovementX != 0 || M.RelativeMovementY != 0)) {
+        ++Leaked;
+      }
+
+      Poll (P, &S);
+    }
+
+    CHECK (Leaked == 0 && S.CurrentX == 149, "no PS/2 motion leaks (%zu)", (size_t)Leaked);
+  }
+
+  // the click from the logs: arrives on both paths, reaches the consumer once
+  LEFT_AT (100, 200);
+  Ps2Packet (TRUE, 0);
+  CHECK (ReadMouse (&mPs2, &M) == EFI_NOT_READY, "duplicate press hidden");
+  CHECK (Poll (P, &S) == EFI_SUCCESS && S.ActiveButtons == EFI_ABSP_TouchActive, "press from vmmouse");
+  MOVE (100, 200);
+  Ps2Packet (FALSE, 0);
+  CHECK (ReadMouse (&mSplitter, &M) == EFI_NOT_READY, "duplicate release hidden");
+  CHECK (Poll (P, &S) == EFI_SUCCESS && S.ActiveButtons == 0, "release from vmmouse");
+
+  // USB mouse untouched throughout
+  mUsb.Pending.LeftButton = TRUE;
+  mUsb.HasPending         = TRUE;
+  CHECK (ReadMouse (&mUsb, &M) == EFI_SUCCESS && M.LeftButton, "USB mouse still reports");
+
+  // vmmouse fails for good: the PS/2 mouse comes back
+  mDev.Kind   = DeviceAbsent;
+  mDev.Status = VMMS_ERROR;
+  Poll (P, &S);
+  Ps2Packet (FALSE, 3);
+  CHECK (ReadMouse (&mPs2, &M) == EFI_SUCCESS && M.RelativeMovementX == 3, "PS/2 back when vmmouse fails");
+  mDev.Kind = DeviceVmmouse;
+  P->Reset (P, FALSE);
+  MOVE (1, 1);
+  Poll (P, &S);
+  Ps2Packet (FALSE, 3);
+  CHECK (ReadMouse (&mPs2, &M) == EFI_NOT_READY, "muted again once vmmouse is back");
+
+  // ExitBootServices: the PS/2 mouse's own GetState is put back, nothing logged
+  Lines = mLogLines;
+  mEvents[FindEvent (EVT_SIGNAL_EXIT_BOOT_SERVICES)].Notify (NULL, NULL);
+  CHECK (mPs2.Protocol.GetState == FakeMouseGetState && mDevice.MutedCount == 0, "PS/2 handler restored at ExitBootServices");
+  CHECK (mLogLines == Lines, "nothing logged at ExitBootServices");
+  CHECK (mLogLinesAtRaisedTpl == 0, "%zu line(s) logged above TPL_CALLBACK", (size_t)mLogLinesAtRaisedTpl);
+
+  // ---- mice already there at load ----
+  ResetAll (DeviceVmmouse);
+  ResetMice (TRUE);
+  P = Load ();
+  CHECK (mPs2.Protocol.GetState == VmmsMutedGetState && mDevice.MutedCount == 1, "hooked at load when already present");
+
+  // ---- no protocol notification available: still hooks what exists, no crash ----
+  ResetAll (DeviceVmmouse);
+  mRegisterNotifyResult = EFI_OUT_OF_RESOURCES;
+  P = Load ();
+  CHECK (P != NULL && mPointerNotifyEvent == NULL, "works without the notification");
+  CHECK (mEvents[mEventCount - 1].Closed, "notify event closed when registration fails");
+
+  // a GetState the driver doesn't know is refused, not followed
+  {
+    FAKE_MOUSE  Stray;
+    ZeroMem (&Stray, sizeof (Stray));
+    CHECK (VmmsMutedGetState (&Stray.Protocol, &M) == EFI_DEVICE_ERROR, "unknown instance");
+  }
+
+  gHostDebugHook    = NULL;
+  gHostDebugEnabled = FALSE;
+}
+
 int
 main (
   void
@@ -821,6 +1276,7 @@ main (
   TestTplAndWait ();
   TestExitBootServices ();
   TestBootServiceFailures ();
+  TestPs2Duplicates ();
 
   printf ("%zu mouse tests, %zu failures\n", (size_t)mTests, (size_t)mFailures);
   return mFailures != 0;

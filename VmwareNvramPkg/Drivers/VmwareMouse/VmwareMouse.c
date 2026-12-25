@@ -18,6 +18,21 @@
   clicks from before the picker are replayed), and off at ExitBootServices so
   the OS gets the normal mouse back.
 
+  In absolute mode VMware still sends a PS/2 packet for every event, to raise
+  the mouse interrupt, and that packet carries the buttons. The firmware's
+  PS/2 mouse driver turns it into a second pointer: OpenCanopy then sees every
+  click twice and its DEBUG build asserts (InputSimAbsPtr.c,
+  "LockedBy == PointerLockedSimple"). Like the Linux psmouse driver in vmmouse
+  mode, this driver ignores the PS/2 mouse while vmmouse delivers absolute
+  data: once vmmouse has data, the PS/2 mouse's EFI_SIMPLE_POINTER_PROTOCOL
+  reports nothing, and its own handler is put back at ExitBootServices.
+  VMware's firmware puts that pointer on the PS/2 controller's node
+  (Acpi(PNP0303,1)), so any pointer under a PNP03xx or PNP0Fxx node counts.
+
+  Nothing is logged from GetState, WaitForInput or ExitBootServices: GetState
+  runs from OpenCanopy's timer and a message there would cut into a line
+  OpenCore is writing.
+
   Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
   SPDX-License-Identifier: BSD-3-Clause
 **/
@@ -26,10 +41,13 @@
 
 #include <Protocol/AbsolutePointer.h>
 #include <Protocol/DevicePath.h>
+#include <Protocol/DevicePathToText.h>
+#include <Protocol/SimplePointer.h>
 
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
+#include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/VmwareRpcLib.h>
 
@@ -63,9 +81,18 @@
 #define VMMS_MAX_PACKETS  255U
 
 ///
-/// Recovery messages logged at most; after that recoveries are counted only.
+/// PS/2 mice silenced at most.
 ///
-#define VMMS_MAX_RECOVERY_LOGS  3U
+#define VMMS_MAX_MUTED  4U
+
+///
+/// A PS/2 mouse whose GetState is answered by VmmsMutedGetState.
+///
+typedef struct {
+  EFI_SIMPLE_POINTER_PROTOCOL     *Interface;
+  EFI_SIMPLE_POINTER_GET_STATE    OriginalGetState;
+  BOOLEAN                         ButtonDown;   ///< last state handed out had a button down
+} VMMS_MUTED_POINTER;
 
 typedef struct {
   VENDOR_DEVICE_PATH          Vendor;
@@ -81,7 +108,12 @@ typedef struct {
   BOOLEAN                          Active;    ///< in absolute mode, queue being read
   BOOLEAN                          Failed;    ///< activation failed; GetState reports an error until Reset
   BOOLEAN                          HavePosition;
+  BOOLEAN                          AbsoluteSeen; ///< an absolute packet has arrived: PS/2 mouse is muted
+  EFI_EVENT                        PointerNotifyEvent;
+  VOID                             *PointerNotifyRegistration;
   UINT32                           Recoveries;
+  UINT32                           MutedCount;
+  VMMS_MUTED_POINTER               Muted[VMMS_MAX_MUTED];
 } VMMS_DEVICE;
 
 STATIC VMMS_DEVICE  mDevice;
@@ -222,9 +254,11 @@ VmmsRecover (
 
   ++Device->Recoveries;
   Result = VmmsActivate (Device);
-  if (Device->Recoveries <= VMMS_MAX_RECOVERY_LOGS) {
-    DEBUG ((DEBUG_WARN, "VMMS: device status 0x%08x, restarted - %r\n", Status, Result));
-  }
+  //
+  // Not logged: this runs in GetState (timer context).
+  //
+  (VOID)Result;
+  (VOID)Status;
 }
 
 /**
@@ -285,6 +319,7 @@ VmmsReadPackets (
       Device->State.CurrentX = MIN (Regs.Ebx, VMMS_MAX_COORD);
       Device->State.CurrentY = MIN (Regs.Ecx, VMMS_MAX_COORD);
       Device->HavePosition   = TRUE;
+      Device->AbsoluteSeen   = TRUE;
       Changed                = TRUE;
     }
 
@@ -300,6 +335,279 @@ VmmsReadPackets (
   // otherwise jump the cursor to the corner.
   //
   return Changed && Device->HavePosition;
+}
+
+/**
+  TRUE if the device path goes through a PS/2 device: an ACPI node with a
+  PNP0Fxx id (PS/2 mouse) or a PNP03xx id (PS/2 keyboard controller).
+  VMware's firmware puts its PS/2 mouse pointer on Acpi(PNP0303,1). Only
+  pointer handles are checked, and a keyboard offers no pointer, so a
+  PNP03xx node here is the mouse port.
+**/
+STATIC
+BOOLEAN
+VmmsIsPs2Mouse (
+  IN EFI_DEVICE_PATH_PROTOCOL  *DevicePath
+  )
+{
+  EFI_DEVICE_PATH_PROTOCOL  *Node;
+  UINTN                     Length;
+  UINTN                     Walked;
+  UINT32                    Hid;
+
+  Walked = 0;
+  for (Node = DevicePath; Node->Type != END_DEVICE_PATH_TYPE; Node = (EFI_DEVICE_PATH_PROTOCOL *)((UINT8 *)Node + Length)) {
+    Length = (UINTN)Node->Length[0] | ((UINTN)Node->Length[1] << 8);
+    //
+    // A malformed path ends the walk; 64 nodes is far beyond any real one.
+    //
+    if ((Length < sizeof (EFI_DEVICE_PATH_PROTOCOL)) || (++Walked > 64)) {
+      return FALSE;
+    }
+
+    if ((Node->Type == ACPI_DEVICE_PATH) && (Node->SubType == ACPI_DP) && (Length >= sizeof (ACPI_HID_DEVICE_PATH))) {
+      CopyMem (&Hid, &((ACPI_HID_DEVICE_PATH *)Node)->HID, sizeof (Hid));   // nodes are byte-aligned
+      if (  ((Hid & PNP_EISA_ID_MASK) == PNP_EISA_ID_CONST)
+         && (((EISA_ID_TO_NUM (Hid) & 0xFF00U) == 0x0F00U) || ((EISA_ID_TO_NUM (Hid) & 0xFF00U) == 0x0300U)))
+      {
+        return TRUE;
+      }
+    }
+  }
+
+  return FALSE;
+}
+
+/**
+  GetState of a PS/2 mouse while this driver runs. Until vmmouse has sent an
+  absolute packet it passes everything through. After that the PS/2 stream
+  only duplicates what vmmouse says, so it reports nothing; it is still read,
+  so nothing old comes out of it later. A button the consumer last saw down
+  is released once first, so the consumer isn't left holding it.
+**/
+STATIC
+EFI_STATUS
+EFIAPI
+VmmsMutedGetState (
+  IN     EFI_SIMPLE_POINTER_PROTOCOL  *This,
+  IN OUT EFI_SIMPLE_POINTER_STATE     *State
+  )
+{
+  VMMS_MUTED_POINTER  *Muted;
+  EFI_STATUS          Status;
+  UINT32              Index;
+
+  Muted = NULL;
+  for (Index = 0; Index < mDevice.MutedCount; ++Index) {
+    if (mDevice.Muted[Index].Interface == This) {
+      Muted = &mDevice.Muted[Index];
+      break;
+    }
+  }
+
+  if (Muted == NULL) {
+    return EFI_DEVICE_ERROR;
+  }
+
+  Status = Muted->OriginalGetState (This, State);
+
+  //
+  // The PS/2 packet may be read before the vmmouse packet it announces: if
+  // vmmouse has data queued, this one is a duplicate too.
+  //
+  if (mDevice.Active && !mDevice.AbsoluteSeen) {
+    UINT32  Queued;
+
+    Queued = VmmsCall (VMMS_CMD_STATUS, 0, NULL);
+    if (((Queued & VMMS_ERROR) != VMMS_ERROR) && ((Queued & 0xFFFFU) >= VMMS_WORDS_PER_PACKET)) {
+      mDevice.AbsoluteSeen = TRUE;
+    }
+  }
+
+  if (!mDevice.AbsoluteSeen || !mDevice.Active) {
+    if (!EFI_ERROR (Status)) {
+      Muted->ButtonDown = State->LeftButton || State->RightButton;
+    }
+
+    return Status;
+  }
+
+  if (Muted->ButtonDown) {
+    ZeroMem (State, sizeof (*State));
+    Muted->ButtonDown = FALSE;
+    return EFI_SUCCESS;
+  }
+
+  return EFI_NOT_READY;
+}
+
+/**
+  Look at one pointer handle: log it, and hook it if it is the PS/2 mouse.
+  Called at load (OpenCore's driver phase) and from the pointer protocol
+  notification (while OpenCore connects drivers), never from timer context.
+**/
+STATIC
+VOID
+VmmsCheckPointer (
+  IN OUT VMMS_DEVICE                       *Device,
+  IN     EFI_HANDLE                        Handle,
+  IN     EFI_DEVICE_PATH_TO_TEXT_PROTOCOL  *ToText  OPTIONAL
+  )
+{
+  EFI_STATUS                   Status;
+  EFI_SIMPLE_POINTER_PROTOCOL  *Pointer;
+  EFI_DEVICE_PATH_PROTOCOL     *DevicePath;
+  CHAR16                       *Text;
+  BOOLEAN                      Ps2;
+  BOOLEAN                      Hooked;
+  UINT32                       Index;
+
+  Pointer = NULL;
+  Status  = gBS->HandleProtocol (Handle, &gEfiSimplePointerProtocolGuid, (VOID **)&Pointer);
+  if (EFI_ERROR (Status) || (Pointer == NULL)) {
+    return;
+  }
+
+  for (Index = 0; Index < Device->MutedCount; ++Index) {
+    if (Device->Muted[Index].Interface == Pointer) {
+      return;   // seen already
+    }
+  }
+
+  DevicePath = NULL;
+  gBS->HandleProtocol (Handle, &gEfiDevicePathProtocolGuid, (VOID **)&DevicePath);
+  Ps2 = (DevicePath != NULL) && VmmsIsPs2Mouse (DevicePath);
+
+  Hooked = FALSE;
+  if (Ps2 && (Pointer->GetState != VmmsMutedGetState) && (Device->MutedCount < VMMS_MAX_MUTED)) {
+    Device->Muted[Device->MutedCount].Interface        = Pointer;
+    Device->Muted[Device->MutedCount].OriginalGetState = Pointer->GetState;
+    Device->Muted[Device->MutedCount].ButtonDown       = FALSE;
+    ++Device->MutedCount;
+    Pointer->GetState = VmmsMutedGetState;
+    Hooked            = TRUE;
+  }
+
+  Text = NULL;
+  if ((ToText != NULL) && (DevicePath != NULL)) {
+    Text = ToText->ConvertDevicePathToText (DevicePath, FALSE, FALSE);
+  }
+
+  DEBUG ((
+    DEBUG_INFO,
+    "VMMS: pointer %s%a\n",
+    (Text != NULL) ? Text : ((DevicePath != NULL) ? L"(path)" : L"(no device path)"),
+    Hooked ? " - PS/2 mouse, ignored while vmmouse is active" : (Ps2 ? " - PS/2 mouse, not hooked" : "")
+    ));
+
+  if (Text != NULL) {
+    FreePool (Text);
+  }
+}
+
+STATIC
+EFI_DEVICE_PATH_TO_TEXT_PROTOCOL *
+VmmsToText (
+  VOID
+  )
+{
+  EFI_DEVICE_PATH_TO_TEXT_PROTOCOL  *ToText;
+
+  ToText = NULL;
+  if (EFI_ERROR (gBS->LocateProtocol (&gEfiDevicePathToTextProtocolGuid, NULL, (VOID **)&ToText))) {
+    return NULL;
+  }
+
+  return ToText;
+}
+
+/**
+  A pointer protocol was installed (OpenCore connecting the firmware's
+  drivers): check the new handles.
+**/
+STATIC
+VOID
+EFIAPI
+VmmsPointerInstalled (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  EFI_STATUS                        Status;
+  EFI_HANDLE                        Handle;
+  UINTN                             Size;
+  EFI_DEVICE_PATH_TO_TEXT_PROTOCOL  *ToText;
+
+  ToText = VmmsToText ();
+  for ( ; ;) {
+    Size   = sizeof (Handle);
+    Status = gBS->LocateHandle (ByRegisterNotify, NULL, mDevice.PointerNotifyRegistration, &Size, &Handle);
+    if (EFI_ERROR (Status)) {
+      break;
+    }
+
+    VmmsCheckPointer (&mDevice, Handle, ToText);
+  }
+}
+
+/**
+  Check the pointers that exist now, and watch for new ones: the firmware's
+  PS/2 driver usually starts after this driver loads.
+**/
+STATIC
+VOID
+VmmsWatchPointers (
+  IN OUT VMMS_DEVICE  *Device
+  )
+{
+  EFI_STATUS                        Status;
+  EFI_HANDLE                        *Handles;
+  UINTN                             Count;
+  UINTN                             Index;
+  EFI_DEVICE_PATH_TO_TEXT_PROTOCOL  *ToText;
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimplePointerProtocolGuid, NULL, &Count, &Handles);
+  if (!EFI_ERROR (Status)) {
+    ToText = VmmsToText ();
+    for (Index = 0; Index < Count; ++Index) {
+      VmmsCheckPointer (Device, Handles[Index], ToText);
+    }
+
+    FreePool (Handles);
+  }
+
+  Status = gBS->CreateEvent (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, VmmsPointerInstalled, NULL, &Device->PointerNotifyEvent);
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->RegisterProtocolNotify (&gEfiSimplePointerProtocolGuid, Device->PointerNotifyEvent, &Device->PointerNotifyRegistration);
+    if (EFI_ERROR (Status)) {
+      gBS->CloseEvent (Device->PointerNotifyEvent);
+      Device->PointerNotifyEvent = NULL;
+    }
+  }
+
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "VMMS: can't watch for the PS/2 mouse - %r\n", Status));
+  }
+}
+
+/**
+  Put the PS/2 mice's own GetState back.
+**/
+STATIC
+VOID
+VmmsUnhookPs2Mice (
+  IN OUT VMMS_DEVICE  *Device
+  )
+{
+  UINT32  Index;
+
+  for (Index = 0; Index < Device->MutedCount; ++Index) {
+    if (Device->Muted[Index].Interface->GetState == VmmsMutedGetState) {
+      Device->Muted[Index].Interface->GetState = Device->Muted[Index].OriginalGetState;
+    }
+  }
+
+  Device->MutedCount = 0;
 }
 
 /**
@@ -321,12 +629,10 @@ VmmsEnsureActive (
     return FALSE;
   }
 
+  //
+  // Not logged: this runs in GetState or WaitForInput (timer context).
+  //
   Status = VmmsActivate (Device);
-  DEBUG ((
-    EFI_ERROR (Status) ? DEBUG_WARN : DEBUG_INFO,
-    "VMMS: absolute mode on first use - %r\n",
-    Status
-    ));
   return !EFI_ERROR (Status);
 }
 
@@ -425,6 +731,7 @@ VmmsExitBootServices (
 {
   VmmsDisable ();
   mDevice.Active = FALSE;
+  VmmsUnhookPs2Mice (&mDevice);
 }
 
 EFI_STATUS
@@ -522,5 +829,7 @@ UefiMain (
   //
   Status = gBS->ConnectController (mDevice.Handle, NULL, NULL, TRUE);
   DEBUG ((DEBUG_INFO, "VMMS: absolute pointer installed (connect - %r)\n", Status));
+
+  VmmsWatchPointers (&mDevice);
   return EFI_SUCCESS;
 }

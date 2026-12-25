@@ -337,6 +337,20 @@ console splitter, for picker setups that use the console's combined pointer.
   button = `AltActive`; the middle button and wheel are ignored.
 - If the device reports an error (e.g. its queue overflowed), the driver restarts
   it, as the Linux driver does.
+- **PS/2 duplicates:** in absolute mode VMware still sends a PS/2 packet for each
+  event, to raise the mouse interrupt, and the packet carries the buttons and
+  motion. The firmware's PS/2 mouse driver turns that into a second pointer, so
+  OpenCanopy would see every click twice, which its DEBUG build stops on
+  (`ASSERT [OpenCanopy] InputSimAbsPtr.c(152): Context->LockedBy == PointerLockedSimple`),
+  and the cursor would drift on its own. As the Linux psmouse driver does in
+  vmmouse mode, VmwareMouse ignores the PS/2 mouse as soon as vmmouse has data.
+  VMware's firmware puts that pointer on the PS/2 controller's node,
+  `Acpi(PNP0303,0x1)`, so any pointer under a `PNP03xx` or `PNP0Fxx` node counts.
+  The driver hooks it when it appears, while OpenCore connects drivers. Until
+  vmmouse has data the PS/2 mouse works as before, so nothing is lost if VMware
+  never routes the pointer to vmmouse. A button OpenCanopy last saw held is
+  released first, and the PS/2 mouse gets its own handler back at
+  ExitBootServices. Other mice (USB) are left alone.
 
 **Requirements:** the VM needs VMware's PS/2 vmmouse device, which is on by
 default (`vmmouse.present`). If the log says
@@ -354,13 +368,18 @@ edge lands on the last pixel.
 open-vm-tools nor the Linux kernel has one: the guest keyboard is plain emulated
 PS/2 or USB HID, which the firmware already drives.
 
-A typical log:
+A typical log; the `pointer` lines list every pointer the firmware has, as each
+appears:
 
 ```
 VMMS: absolute pointer installed (connect - Success)
+VMMS: pointer (no device path)
 …
-VMMS: absolute mode on first use - Success
+VMMS: pointer PciRoot(0x0)/Pci(0x7,0x0)/Acpi(PNP0303,0x1) - PS/2 mouse, ignored while vmmouse is active
 ```
+
+Nothing is logged once the picker runs: OpenCanopy reads the pointer from a
+timer, and a message from there would cut into a line OpenCore is writing.
 
 ## Building
 
@@ -451,7 +470,14 @@ against the real EDK II `BaseLib` and `BasePrintLib` sources:
   wrong id), switching to absolute mode only on first use, merged motion, clicks,
   drags and double clicks split across polls, right button, relative packets,
   clamping, the 255-packet cap, restart after errors, Reset, TPL handling,
-  WaitForInput, the ExitBootServices hand-back, and boot-service failures.
+  WaitForInput, the ExitBootServices hand-back, and boot-service failures. Fake
+  firmware mice (VMware's PS/2 path `Acpi(PNP0303,0x1)`, USB, and a
+  console-splitter-style aggregate) check that only the PS/2 mouse is silenced,
+  whether it exists at load or appears later, only once vmmouse has data
+  (including a PS/2 packet read before its vmmouse packet), that PS/2 motion never
+  leaks, that a click arriving on both paths reaches the consumer once, that the
+  PS/2 mouse comes back when vmmouse fails and at ExitBootServices, and that
+  nothing is logged from timer context.
 
 Only the RPC layer, boot services, and the memory, allocation and debug functions
 are shimmed.

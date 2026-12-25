@@ -51,12 +51,19 @@ DebugAssert (
   abort ();
 }
 
-VOID EFIAPI DebugPrint (UINTN ErrorLevel, CONST CHAR8 *Format, ...) { }
+//
+// Logging is off unless a test turns it on and hooks it (TestMouse checks
+// that nothing is logged from timer context).
+//
+BOOLEAN  gHostDebugEnabled = FALSE;
+VOID     (*gHostDebugHook)(UINTN ErrorLevel, CONST CHAR8 *Format) = NULL;
+
+VOID EFIAPI DebugPrint (UINTN ErrorLevel, CONST CHAR8 *Format, ...) { if (gHostDebugHook != NULL) { gHostDebugHook (ErrorLevel, Format); } }
 BOOLEAN EFIAPI DebugAssertEnabled (VOID)                   { return TRUE; }
-BOOLEAN EFIAPI DebugPrintEnabled (VOID)                    { return FALSE; }
+BOOLEAN EFIAPI DebugPrintEnabled (VOID)                    { return gHostDebugEnabled; }
 BOOLEAN EFIAPI DebugCodeEnabled (VOID)                     { return FALSE; }
 BOOLEAN EFIAPI DebugClearMemoryEnabled (VOID)              { return FALSE; }
-BOOLEAN EFIAPI DebugPrintLevelEnabled (CONST UINTN Level)  { return FALSE; }
+BOOLEAN EFIAPI DebugPrintLevelEnabled (CONST UINTN Level)  { return gHostDebugEnabled; }
 
 GUID *
 EFIAPI

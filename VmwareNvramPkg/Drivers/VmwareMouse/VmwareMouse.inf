@@ -26,6 +26,7 @@
   BaseLib
   BaseMemoryLib
   DebugLib
+  MemoryAllocationLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
   VmwareRpcLib
@@ -33,6 +34,8 @@
 [Protocols]
   gEfiAbsolutePointerProtocolGuid                 ## PRODUCES
   gEfiDevicePathProtocolGuid                      ## PRODUCES
+  gEfiSimplePointerProtocolGuid                   ## CONSUMES
+  gEfiDevicePathToTextProtocolGuid                ## SOMETIMES_CONSUMES
 
 [Sources]
   VmwareMouse.c
