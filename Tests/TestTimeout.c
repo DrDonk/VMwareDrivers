@@ -5,7 +5,7 @@
   The driver source is #included so its static state can be reset between
   scenarios.
 
-  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+  Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
   SPDX-License-Identifier: BSD-3-Clause
 **/
 

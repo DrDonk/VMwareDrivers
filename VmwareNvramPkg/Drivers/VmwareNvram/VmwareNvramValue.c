@@ -4,7 +4,7 @@
   This file has no firmware dependencies beyond BaseLib, BaseMemoryLib and
   MemoryAllocationLib so it can be unit tested in userspace.
 
-  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+  Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
   SPDX-License-Identifier: BSD-3-Clause
 **/
 

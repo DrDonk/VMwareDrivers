@@ -9,7 +9,7 @@
 # Remove the guestinfo.oc4vm.nvram.* test lines from the .vmx first, or the driver
 # will simply write them again on the next boot.
 #
-# Copyright (C) 2026, DrDonk. SPDX-License-Identifier: BSD-3-Clause
+# Copyright (C) 2026-2027, David Parsons. SPDX-License-Identifier: BSD-3-Clause
 #
 
 export LC_ALL=C

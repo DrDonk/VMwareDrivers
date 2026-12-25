@@ -17,7 +17,7 @@
 #   EDK2_TAG   tag/branch to fetch when cloning (default below)
 #   CLANG_BIN  LLVM bin dir with trailing slash for CLANG* toolchains
 #
-# Copyright (C) 2026, DrDonk. All rights reserved.
+# Copyright (C) 2026-2027, David Parsons. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 #
 

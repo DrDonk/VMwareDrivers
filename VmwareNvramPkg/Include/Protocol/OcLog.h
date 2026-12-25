@@ -5,7 +5,7 @@
   has been stable across OpenCore 1.x (protocol major revision 1). The
   authoritative definition is OpenCorePkg/Include/Acidanthera/Protocol/OcLog.h.
 
-  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+  Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
   SPDX-License-Identifier: BSD-3-Clause
 **/
 

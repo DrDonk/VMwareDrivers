@@ -4,7 +4,7 @@
   Runs the real UefiMain against a fake guestinfo store (stubbed RPC) and a
   fake gRT variable store, using the same 40-entry set as the VMX test lines.
 
-  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+  Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
   SPDX-License-Identifier: BSD-3-Clause
 **/
 

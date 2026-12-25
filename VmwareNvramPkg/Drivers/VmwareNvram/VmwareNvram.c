@@ -18,7 +18,7 @@
   Aliases (see VmwareNvramInternal.h): guestinfo.oc4vm.boot-args,
   guestinfo.oc4vm.csr-active-config and guestinfo.oc4vm.cloak.
 
-  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+  Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
   SPDX-License-Identifier: BSD-3-Clause
 **/
 

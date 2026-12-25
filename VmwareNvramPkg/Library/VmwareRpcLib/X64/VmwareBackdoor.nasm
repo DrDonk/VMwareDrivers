@@ -2,7 +2,7 @@
 ; @file
 ;   VMware low-bandwidth backdoor call (X64, MS x64 ABI).
 ;
-;   Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+;   Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
 ;   SPDX-License-Identifier: BSD-3-Clause
 ;------------------------------------------------------------------------------
 

@@ -9,7 +9,7 @@
   OpenCorePkg/Include/Acidanthera/Protocol/OcInterface.h and
   OpenCorePkg/Include/Acidanthera/Library/OcBootManagementLib.h.
 
-  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+  Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
   SPDX-License-Identifier: BSD-3-Clause
 **/
 
