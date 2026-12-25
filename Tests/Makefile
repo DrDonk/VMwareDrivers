@@ -4,7 +4,7 @@
 #
 #  make EDK2_DIR=../.edk2 run
 #
-#  Copyright (C) 2026, DrDonk. All rights reserved.
+#  Copyright (C) 2026-2027, David Parsons. All rights reserved.
 #  SPDX-License-Identifier: BSD-3-Clause
 ##
 
@@ -54,10 +54,16 @@ ENUM_SRCS := TestEnumeration.c HostShim.c \
 
 TIMEOUT_SRCS := TestTimeout.c HostShim.c $(BASELIB_SRCS)
 
+MOUSE_SRCS := TestMouse.c HostShim.c $(BASELIB_SRCS)
+
 # rebuild when a driver or package header changes, not only a .c file
 HEADERS := $(wildcard $(DRIVER)/*.h ../VmwareNvramPkg/Include/*/*.h)
 
-all: $(OUT)/TestVmwareNvram $(OUT)/TestEnumeration $(OUT)/TestTimeout
+all: $(OUT)/TestVmwareNvram $(OUT)/TestEnumeration $(OUT)/TestTimeout $(OUT)/TestMouse
+
+$(OUT)/TestMouse: $(MOUSE_SRCS) ../VmwareNvramPkg/Drivers/VmwareMouse/VmwareMouse.c HostAutoGen.h $(HEADERS)
+	@mkdir -p $(OUT)
+	$(CC) $(CFLAGS) $(MOUSE_SRCS) $(LDFLAGS) -o $@
 
 $(OUT)/TestTimeout: $(TIMEOUT_SRCS) ../VmwareNvramPkg/Drivers/VmwareTimeout/VmwareTimeout.c HostAutoGen.h $(HEADERS)
 	@mkdir -p $(OUT)
@@ -75,6 +81,7 @@ run: all
 	./$(OUT)/TestVmwareNvram
 	./$(OUT)/TestEnumeration $(CURDIR)/vm/vmnv-test.vmx
 	./$(OUT)/TestTimeout
+	./$(OUT)/TestMouse
 
 clean:
 	rm -rf $(OUT)

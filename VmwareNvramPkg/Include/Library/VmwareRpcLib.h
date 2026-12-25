@@ -1,7 +1,7 @@
 /** @file
   VMware backdoor and RPCI (guestinfo) access, shared by the VMware drivers.
 
-  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+  Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
   SPDX-License-Identifier: BSD-3-Clause
 **/
 
@@ -25,6 +25,9 @@
 // Backdoor / RPCI
 // ---------------------------------------------------------------------------
 //
+
+#define VMW_BDOOR_MAGIC  0x564D5868U   ///< 'VMXh', in EAX for every backdoor call
+#define VMW_BDOOR_PORT   0x5658U       ///< 'VX', in DX
 
 typedef struct {
   UINT32    Eax;

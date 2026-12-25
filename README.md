@@ -1,22 +1,25 @@
 VMware drivers for OpenCore
 ===========================
 
-Two standalone OpenCore drivers that take settings from `guestinfo.oc4vm.*` keys in
-a VMware `.vmx` file, read through the VMware backdoor RPC channel (RPCI
-`info-get`). You change the setting by editing the `.vmx` file; you don't need to
-touch the EFI partition or rebuild OpenCore.
+Standalone OpenCore drivers for VMware guests. Two take settings from
+`guestinfo.oc4vm.*` keys in a VMware `.vmx` file, read through the VMware backdoor
+RPC channel (RPCI `info-get`). You change the setting by editing the `.vmx` file;
+you don't need to touch the EFI partition or rebuild OpenCore. The third gives the
+OpenCanopy picker VMware's absolute mouse.
 
-| Driver              | Sets                                         | Log prefix |
+| Driver              | Does                                         | Log prefix |
 |---------------------|----------------------------------------------|------------|
-| `VmwareNvram.efi`   | NVRAM variables (`boot-args`, `csr-active-config`, any other) | `VMNV:` |
-| `VmwareTimeout.efi` | the boot picker timeout (`Misc > Boot > Timeout`) | `VMWT:` |
+| `VmwareNvram.efi`   | sets NVRAM variables (`boot-args`, `csr-active-config`, any other) | `VMNV:` |
+| `VmwareTimeout.efi` | sets the boot picker timeout (`Misc > Boot > Timeout`) | `VMWT:` |
+| `VmwareMouse.efi`   | VMware absolute pointer for the OpenCanopy picker | `VMMS:` |
 
 They're built as one EDK II package (`VmwareNvramPkg`) against **upstream EDK II**
 (MdePkg only). They don't use, patch or vendor OpenCorePkg. When OpenCore loads
 them, their log lines go into the normal OpenCore log through `OC_LOG_PROTOCOL`, so
 you can filter them with `Misc > Debug > LogModules`.
 
-Most of this README covers VmwareNvram; VmwareTimeout has its own section below.
+Most of this README covers VmwareNvram; VmwareTimeout and VmwareMouse have their
+own sections below.
 
 ## Install
 
@@ -306,6 +309,59 @@ VMWT: Wrapped OpenCore interface (revision 9)
 VMWT: Picker timeout 5 -> 2 from guestinfo.oc4vm.timeout
 ```
 
+## VmwareMouse
+
+Gives the OpenCanopy picker VMware's absolute mouse: the host pointer moves straight
+onto the picker without clicking into the VM first, at the same position, with no
+drift and no Ctrl+Alt to get it back. Clicking an entry boots it.
+
+**Install:** copy `VmwareMouse.efi` to `EFI/OC/Drivers/` and add it to
+`UEFI > Drivers` (`LoadEarly=false`, any order). It has no settings and reads no
+`guestinfo` keys.
+
+**How it works:** it uses the same backdoor commands as VMware Tools and the Linux
+kernel's `vmmouse` driver (`ABSPOINTER_COMMAND`, `ABSPOINTER_STATUS`,
+`ABSPOINTER_DATA`) and publishes them as `EFI_ABSOLUTE_POINTER_PROTOCOL`.
+OpenCanopy reads absolute pointers itself (it polls every 10 ms), so nothing in
+OpenCore needs changing. The driver also connects its device to the firmware's
+console splitter, for picker setups that use the console's combined pointer.
+
+- **At load** it checks that the vmmouse device answers with its version id, then
+  switches it off again.
+- **On first use** (OpenCanopy's first poll) it switches the device into absolute
+  mode. Clicks made before the picker appeared are never replayed.
+- **At ExitBootServices**, i.e. as macOS (or any OS) starts, it switches the
+  device off, so VMware hands the pointer back to the OS's own USB or PS/2 mouse.
+- Motion between two polls is merged, but every press and release is handed out on
+  its own poll, so a quick click is never lost. Left button = `TouchActive`, right
+  button = `AltActive`; the middle button and wheel are ignored.
+- If the device reports an error (e.g. its queue overflowed), the driver restarts
+  it, as the Linux driver does.
+
+**Requirements:** the VM needs VMware's PS/2 vmmouse device, which is on by
+default (`vmmouse.present`). If the log says
+`VMMS: no vmmouse device ... is vmmouse.present FALSE?`, add
+`vmmouse.present = "TRUE"` to the `.vmx`. On anything that isn't VMware, the
+driver logs `VMMS: no VMware backdoor - nothing to do` and does nothing.
+
+**Screen edge:** the device reports 0 to 0xFFFF, but the driver declares its
+range as 0 to 0x10000. OpenCanopy maps the declared maximum onto the screen width
+itself, which is one pixel past the edge, and its DEBUG build stops there on
+`ASSERT ... PointerPos.Pos.X < DrawContext->Screen.Width`. With 0x10000, the far
+edge lands on the last pixel.
+
+**Keyboard:** there's no VMware keyboard protocol to implement. Neither
+open-vm-tools nor the Linux kernel has one: the guest keyboard is plain emulated
+PS/2 or USB HID, which the firmware already drives.
+
+A typical log:
+
+```
+VMMS: absolute pointer installed (connect - Success)
+…
+VMMS: absolute mode on first use - Success
+```
+
 ## Building
 
 ```
@@ -352,6 +408,7 @@ VmwareNvramPkg/
   VmwareNvramPkg.dec / .dsc
   Drivers/VmwareNvram/         NVRAM driver: entry enumeration, aliases, value decoders
   Drivers/VmwareTimeout/       picker timeout driver: wraps OpenCore's interface protocol
+  Drivers/VmwareMouse/         vmmouse absolute pointer -> EFI_ABSOLUTE_POINTER_PROTOCOL
   Library/VmwareRpcLib/        backdoor (NASM) and RPCI guestinfo client, shared
   Library/OcLogDebugLib/       DebugLib -> OpenCore OC_LOG_PROTOCOL (ConOut fallback)
   Include/Protocol/OcLog.h     minimal consumer view of OC_LOG_PROTOCOL
@@ -367,7 +424,7 @@ The DSC uses OpenCore's logging policy: RELEASE prints `DEBUG_ERROR` and
 
 ## Tests
 
-`Tests/` builds two test programs natively on the host, with ASan and UBSan,
+`Tests/` builds four test programs natively on the host, with ASan and UBSan,
 against the real EDK II `BaseLib` and `BasePrintLib` sources:
 
 - `TestVmwareNvram` covers the value, id and attribute parsers, and the
@@ -387,6 +444,14 @@ against the real EDK II `BaseLib` and `BasePrintLib` sources:
   OpenCore that checks the revision and calls `PopulateContext`. It covers both
   load orders, an unknown revision, missing or invalid values, `--standalone`, and
   that no other picker field is touched.
+
+- `TestMouse` runs the real VmwareMouse code against a fake vmmouse device
+  modelled on QEMU's emulation (queue, version word, disable clearing the queue,
+  overflow) and fake boot services. It covers the probe (not VMware, no device,
+  wrong id), switching to absolute mode only on first use, merged motion, clicks,
+  drags and double clicks split across polls, right button, relative packets,
+  clamping, the 255-packet cap, restart after errors, Reset, TPL handling,
+  WaitForInput, the ExitBootServices hand-back, and boot-service failures.
 
 Only the RPC layer, boot services, and the memory, allocation and debug functions
 are shimmed.

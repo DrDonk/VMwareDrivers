@@ -5,7 +5,7 @@
 #    PACKAGES_PATH=<this repo>:<edk2>  build -p VmwareNvramPkg/VmwareNvramPkg.dsc
 #  See build.sh.
 #
-#  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+#  Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
 #  SPDX-License-Identifier: BSD-3-Clause
 ##
 
@@ -57,6 +57,7 @@
 [Components]
   VmwareNvramPkg/Drivers/VmwareNvram/VmwareNvram.inf
   VmwareNvramPkg/Drivers/VmwareTimeout/VmwareTimeout.inf
+  VmwareNvramPkg/Drivers/VmwareMouse/VmwareMouse.inf
 
 [BuildOptions]
   #

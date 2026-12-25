@@ -25,7 +25,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG=VmwareNvramPkg
-DRIVERS="VmwareNvram VmwareTimeout"
+DRIVERS="VmwareNvram VmwareTimeout VmwareMouse"
 PRODUCT=VmwareDrivers
 
 EDK2_TAG="${EDK2_TAG:-edk2-stable202511}"

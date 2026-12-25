@@ -3,7 +3,7 @@
 
   Protocol constants follow open-vm-tools backdoor_def.h / guest_msg_def.h.
 
-  Copyright (C) 2026, DrDonk. All rights reserved.<BR>
+  Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
   SPDX-License-Identifier: BSD-3-Clause
 **/
 
@@ -15,8 +15,6 @@
 #include <Library/MemoryAllocationLib.h>
 #include <Library/VmwareRpcLib.h>
 
-#define VMW_BDOOR_MAGIC           0x564D5868U ///< 'VMXh'
-#define VMW_BDOOR_PORT            0x5658U     ///< 'VX'
 #define VMW_BDOOR_CMD_GETVERSION  10U
 #define VMW_BDOOR_CMD_MESSAGE     30U
 

@@ -1,0 +1,38 @@
+## @file
+#  VMware absolute pointer (vmmouse backdoor) as EFI_ABSOLUTE_POINTER_PROTOCOL,
+#  for the OpenCanopy picker.
+#
+#  Copyright (C) 2026-2027, David Parsons. All rights reserved.<BR>
+#  SPDX-License-Identifier: BSD-3-Clause
+##
+
+[Defines]
+  INF_VERSION    = 0x0001001B
+  BASE_NAME      = VmwareMouse
+  ENTRY_POINT    = UefiMain
+  FILE_GUID      = 57FF6941-3FCC-466D-99C2-A4B07BC1210C
+  MODULE_TYPE    = UEFI_DRIVER
+  VERSION_STRING = 1.0
+
+#
+#  VALID_ARCHITECTURES           = IA32 X64
+#
+
+[Packages]
+  MdePkg/MdePkg.dec
+  VmwareNvramPkg/VmwareNvramPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  VmwareRpcLib
+
+[Protocols]
+  gEfiAbsolutePointerProtocolGuid                 ## PRODUCES
+  gEfiDevicePathProtocolGuid                      ## PRODUCES
+
+[Sources]
+  VmwareMouse.c
